@@ -11,31 +11,45 @@
 #include "extras.h"
 
 /* Local-only port CIAs. Never download / never contact the network here.
-   Primary: sdmc:/cias/  (Pokemon 3DS Builder deploy path: soulsilver3ds.cia / heartgold3ds.cia / platinum3ds.cia / black2_3ds.cia / white2_3ds.cia / pinball-rs.cia)
+   Primary: sdmc:/cias/  (builder deploy path, e.g. soulsilver3ds.cia / heartgold3ds.cia / platinum3ds.cia)
    Secondary: sdmc:/fbi/ports/ (optional manual drop folder) */
 #define PORTS_PATH_PRIMARY   "/cias"
 #define PORTS_PATH_SECONDARY "/fbi/ports"
-
-#define PORT_TITLE_SOULSILVER 0x000400000F7D4000ULL
-#define PORT_TITLE_PLATINUM   0x000400000F7D3E00ULL
-#define PORT_TITLE_HEARTGOLD  0x000400000F7D4100ULL
-#define PORT_TITLE_BLACK2     0x000400000F7D4200ULL
-#define PORT_TITLE_WHITE2     0x000400000F7D4300ULL
-#define PORT_TITLE_PINBALL    0x000400000F7B5200ULL
 
 typedef struct {
     const char* name;
     u64 titleId;
 } port_known_title;
 
+/* Optional user list: sdmc:/fbi/ports.txt, one entry per line:
+   <titleid hex, with or without 0x> [name]
+   '#' comments and blank lines ignored, CRLF tolerated, max 64 entries. */
+#define PORTS_TXT_PATH "/fbi/ports.txt"
+#define PORTS_TXT_MAX_ENTRIES 64
+#define PORTS_TXT_MAX_BYTES (16 * 1024)
+#define PORT_NAME_MAX 40
+
+/* Built-in list of the user's own ports (normal SD apps, high 32 bits 0x00040000). */
 static const port_known_title port_known_titles[] = {
-    {"SoulSilver", PORT_TITLE_SOULSILVER},
-    {"Platinum",   PORT_TITLE_PLATINUM},
-    {"HeartGold",  PORT_TITLE_HEARTGOLD},
-    {"Black 2",    PORT_TITLE_BLACK2},
-    {"White 2",    PORT_TITLE_WHITE2},
-    {"Pinball",    PORT_TITLE_PINBALL},
+    {"SoulSilver",       0x000400000F7D4000ULL},
+    {"HeartGold",        0x000400000F7D4100ULL},
+    {"Black 2",          0x000400000F7D4200ULL},
+    {"White 2",          0x000400000F7D4300ULL},
+    {"Platinum",         0x000400000F7D3E00ULL},
+    {"Pokemon Pinball",  0x000400000F7B5200ULL},
+    {"Jedi Knight",      0x0004000004A4C200ULL},
+    {"Jak and Daxter",   0x0004000004A4D000ULL},
+    {"Serious Sam",      0x00040000053A1300ULL},
 };
+
+typedef struct {
+    char name[PORT_NAME_MAX];
+    u64 titleId;
+} port_user_title;
+
+/* Reloaded from /fbi/ports.txt every time the port updater is opened. */
+static port_user_title port_user_titles[PORTS_TXT_MAX_ENTRIES];
+static u32 port_user_title_count = 0;
 
 typedef struct {
     FS_Archive archive;
@@ -44,7 +58,12 @@ typedef struct {
     list_item* updatingItem;
 } port_updater_data;
 
-static const char* port_name_for_title(u64 titleId) {
+/* Only normal applications (high 32 bits 0x00040000) can ever be ports. */
+static bool port_is_normal_app(u64 titleId) {
+    return (u32) (titleId >> 32) == 0x00040000;
+}
+
+static const char* port_builtin_name(u64 titleId) {
     for(u32 i = 0; i < sizeof(port_known_titles) / sizeof(port_known_titles[0]); i++) {
         if(port_known_titles[i].titleId == titleId) {
             return port_known_titles[i].name;
@@ -54,8 +73,194 @@ static const char* port_name_for_title(u64 titleId) {
     return NULL;
 }
 
+static const port_user_title* port_user_find(u64 titleId) {
+    for(u32 i = 0; i < port_user_title_count; i++) {
+        if(port_user_titles[i].titleId == titleId) {
+            return &port_user_titles[i];
+        }
+    }
+
+    return NULL;
+}
+
+/* ports.txt name wins over the built-in name when it has one. */
+static const char* port_name_for_title(u64 titleId) {
+    if(!port_is_normal_app(titleId)) {
+        return NULL;
+    }
+
+    const port_user_title* user = port_user_find(titleId);
+    const char* builtin = port_builtin_name(titleId);
+
+    if(user != NULL) {
+        if(user->name[0] != '\0') {
+            return user->name;
+        }
+
+        return builtin != NULL ? builtin : "My port";
+    }
+
+    return builtin;
+}
+
 static bool port_is_known_title(u64 titleId) {
-    return port_name_for_title(titleId) != NULL;
+    if(!port_is_normal_app(titleId)) {
+        return false;
+    }
+
+    return port_builtin_name(titleId) != NULL || port_user_find(titleId) != NULL;
+}
+
+static bool port_is_hex(char c) {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
+
+static int port_hex_value(char c) {
+    if(c >= '0' && c <= '9') return c - '0';
+    if(c >= 'a' && c <= 'f') return c - 'a' + 10;
+    return c - 'A' + 10;
+}
+
+static bool port_is_space(char c) {
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\v' || c == '\f';
+}
+
+/* Parse one line of ports.txt. Returns false for blank/comment/malformed/refused lines. */
+static bool port_parse_ports_line(char* line, u64* titleIdOut, char* nameOut, size_t nameSize) {
+    char* p = line;
+    while(port_is_space(*p)) p++;
+
+    if(*p == '\0' || *p == '#') {
+        return false;
+    }
+
+    if(p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) {
+        p += 2;
+    }
+
+    if(!port_is_hex(*p)) {
+        return false;
+    }
+
+    u64 titleId = 0;
+    u32 digits = 0;
+    while(port_is_hex(*p)) {
+        if(digits >= 16) {
+            return false; /* too long */
+        }
+
+        titleId = (titleId << 4) | (u64) port_hex_value(*p);
+        digits++;
+        p++;
+    }
+
+    if(*p != '\0' && !port_is_space(*p)) {
+        return false; /* junk right after the ID */
+    }
+
+    /* Safety: only normal apps. System titles, DLC, updates, etc. are refused. */
+    if(!port_is_normal_app(titleId)) {
+        return false;
+    }
+
+    while(port_is_space(*p)) p++;
+
+    /* Trim trailing whitespace. */
+    size_t len = strlen(p);
+    while(len > 0 && port_is_space(p[len - 1])) {
+        len--;
+    }
+
+    if(len >= nameSize) {
+        len = nameSize - 1;
+    }
+
+    memcpy(nameOut, p, len);
+    nameOut[len] = '\0';
+
+    *titleIdOut = titleId;
+    return true;
+}
+
+static void port_user_add(u64 titleId, const char* name) {
+    for(u32 i = 0; i < port_user_title_count; i++) {
+        if(port_user_titles[i].titleId == titleId) {
+            /* Duplicate: later line wins if it gives a name. */
+            if(name[0] != '\0') {
+                snprintf(port_user_titles[i].name, PORT_NAME_MAX, "%s", name);
+            }
+
+            return;
+        }
+    }
+
+    if(port_user_title_count >= PORTS_TXT_MAX_ENTRIES) {
+        return;
+    }
+
+    port_user_titles[port_user_title_count].titleId = titleId;
+    snprintf(port_user_titles[port_user_title_count].name, PORT_NAME_MAX, "%s", name);
+    port_user_title_count++;
+}
+
+/* Local file only. Missing file is fine: built-ins still work. */
+static void port_load_ports_txt(void) {
+    port_user_title_count = 0;
+
+    Handle file = 0;
+    if(R_FAILED(FSUSER_OpenFileDirectly(&file, ARCHIVE_SDMC, fsMakePath(PATH_EMPTY, ""),
+                                       fsMakePath(PATH_ASCII, PORTS_TXT_PATH), FS_OPEN_READ, 0))) {
+        return;
+    }
+
+    u64 size = 0;
+    if(R_FAILED(FSFILE_GetSize(file, &size)) || size == 0) {
+        FSFILE_Close(file);
+        return;
+    }
+
+    if(size > PORTS_TXT_MAX_BYTES) {
+        size = PORTS_TXT_MAX_BYTES;
+    }
+
+    char* buf = (char*) malloc((size_t) size + 1);
+    if(buf == NULL) {
+        FSFILE_Close(file);
+        return;
+    }
+
+    u32 bytesRead = 0;
+    Result res = FSFILE_Read(file, &bytesRead, 0, buf, (u32) size);
+    FSFILE_Close(file);
+    if(R_FAILED(res)) {
+        free(buf);
+        return;
+    }
+
+    buf[bytesRead] = '\0';
+
+    /* Skip UTF-8 BOM if present. */
+    char* cur = buf;
+    if(bytesRead >= 3 && (u8) cur[0] == 0xEF && (u8) cur[1] == 0xBB && (u8) cur[2] == 0xBF) {
+        cur += 3;
+    }
+
+    while(*cur != '\0') {
+        char* line = cur;
+        while(*cur != '\0' && *cur != '\n') cur++;
+        if(*cur == '\n') {
+            *cur = '\0';
+            cur++;
+        }
+
+        u64 titleId = 0;
+        char name[PORT_NAME_MAX];
+        if(port_parse_ports_line(line, &titleId, name, sizeof(name))) {
+            port_user_add(titleId, name);
+        }
+    }
+
+    free(buf);
 }
 
 static void port_format_version(char* out, size_t outSize, u16 version) {
@@ -210,7 +415,7 @@ static Result port_open_dst(void* data, u32 index, void* initialReadBlock, u64 s
         return R_APP_BAD_DATA;
     }
 
-    /* Strict: only the known port title IDs, and still on the SD allowlist. */
+    /* Strict: only known port title IDs (built-in or /fbi/ports.txt), and still on the SD allowlist. */
     if(!port_is_known_title(titleId) || !fs_is_remote_install_allowed(titleId)) {
         return R_APP_SAFETY_REFUSED;
     }
@@ -246,7 +451,7 @@ static Result port_restore(void* data, u32 index) {
 static bool port_install_error(void* data, u32 index, Result res, ui_view** errorView) {
     if(res == R_APP_SAFETY_REFUSED) {
         *errorView = error_display_res(data, port_updater_draw_top, res,
-                                       "Blocked: this file is not\none of your ports (Platinum,\nSoulSilver, HeartGold, Black 2,\nWhite 2 or Pinball).\n\nOnly those can be updated here.");
+                                       "Blocked: this file is not\none of your ports.\n\nIf it is your port, add its\ntitle ID to /fbi/ports.txt\non the SD card.");
     } else if(res == R_APP_BAD_DATA) {
         *errorView = error_display_res(data, port_updater_draw_top, res,
                                        "This CIA file looks broken\nor incomplete. Build or copy\nit again. Nothing was changed.");
@@ -435,7 +640,7 @@ static void port_list_draw_top(ui_view* view, void* data, float x1, float y1, fl
 }
 
 static void port_list_open(port_updater_data* data) {
-    list_display("Update my Pokemon ports", "A = update, X = refresh, B = back", data, port_list_update, port_list_draw_top);
+    list_display("Update my ports", "A = update, X = refresh, B = back", data, port_list_update, port_list_draw_top);
 }
 
 /* ---- scan (primary /cias, then /fbi/ports) ---- */
@@ -571,10 +776,12 @@ static void port_loading_update(ui_view* view, void* data, float* progress, char
             port_updater_free_data(loadingData->portData);
         } else if(linked_list_size(&loadingData->portData->contents) == 0) {
             prompt_display_notify("No ports found",
-                                  "No Platinum, SoulSilver,\nHeartGold, Black 2, White 2\nor Pinball port files found.\n\n"
-                                  "Put your built .cia file in the\n"
-                                  "/cias folder (or /fbi/ports)\n"
-                                  "on the SD card, then try again.\n\n"
+                                  "No port files were found in\n"
+                                  "/cias or /fbi/ports.\n\n"
+                                  "Put your built .cia files in\n"
+                                  "/cias on the SD card.\n\n"
+                                  "New port not listed? Add its\n"
+                                  "title ID to /fbi/ports.txt.\n\n"
                                   "Nothing is downloaded.",
                                   COLOR_TEXT, NULL, NULL, NULL);
             port_updater_free_data(loadingData->portData);
@@ -641,6 +848,9 @@ void portupdater_open() {
         port_updater_free_data(data);
         return;
     }
+
+    /* Read the optional user list (sdmc:/fbi/ports.txt). Missing = built-ins only. */
+    port_load_ports_txt();
 
     /* Ensure both drop folders exist (builder uses /cias). */
     fs_ensure_dir(data->archive, PORTS_PATH_PRIMARY "/");

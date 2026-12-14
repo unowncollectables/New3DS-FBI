@@ -26,7 +26,7 @@ static list_item mm_tickets = {"Game tickets", COLOR_TEXT, tickets_open};
 static list_item mm_extsave = {"Extra game saves", COLOR_TEXT, extsavedata_open};
 static list_item mm_remote = {"Install from the internet", COLOR_TEXT, remoteinstall_open};
 static list_item mm_batch = {"Install games from SD (/cias)", COLOR_TEXT, batchcias_open};
-static list_item mm_ports = {"Update my Pokemon ports", COLOR_TEXT, portupdater_open};
+static list_item mm_ports = {"Update my ports", COLOR_TEXT, portupdater_open};
 static list_item mm_update = {"Update this app", COLOR_TEXT, update_open};
 static list_item mm_history = {"Recent installs", COLOR_TEXT, extras_history_open};
 static list_item mm_settings = {"Settings", COLOR_TEXT, settings_open};
@@ -72,7 +72,7 @@ static const char* mainmenu_tooltip(list_item* selected) {
         return "Install every game CIA waiting in the /cias folder on your SD card.";
     }
     if(selected == &mm_ports) {
-        return "Update your Platinum, SoulSilver, HeartGold, Black 2, White 2 or Pinball port from a CIA you built (no internet).";
+        return "Update your ports from CIAs you built (no internet).";
     }
     if(selected == &mm_update) {
         if(selfupdate_is_available()) {
@@ -194,7 +194,7 @@ static void about_draw_bottom(ui_view* view, void* data, float x1, float y1, flo
         "Built on FBI by Steveice10\n"
         "(github.com/Steveice10/FBI)\n\n"
         "This fork is for New 2DS / New 3DS only.\n"
-        "Safer installs, local Pokemon port updater,\n"
+        "Safer installs, local port updater,\n"
         "quiet self-update, and easy FTP.\n"
         "By unowncollectables.\n\n"
         "LICENSE / copyright for FBI remain\n"

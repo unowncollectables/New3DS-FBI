@@ -28,8 +28,26 @@ Old 3DS / 2DS models are refused at launch.
 
 ### My ports updater
 
-- Updates known local port CIAs from `sdmc:/cias/` only
+- Updates your local port CIAs from `sdmc:/cias/` (or `sdmc:/fbi/ports/`)
 - **Nothing is downloaded** — no network, no GitHub for this path
+- Built-in ports: SoulSilver, HeartGold, Black 2, White 2, Platinum, Pokemon Pinball, Jedi Knight, Jak and Daxter, Serious Sam
+- Only CIAs whose title ID is one of your ports are shown. Anything else is refused.
+
+#### Adding more ports (`ports.txt`)
+
+Made a new port? Add its title ID to `sdmc:/fbi/ports.txt` on the SD card. No new FBI version needed. One entry per line:
+
+```text
+# My ports (lines starting with # are comments)
+000400000F7D4400 My New Port
+0x0004000004A4D100 Another Port
+```
+
+- Title ID in hex, with or without `0x`. The name after it is optional.
+- Only normal apps are accepted (title IDs starting with `00040000`). System titles, updates and DLC are ignored.
+- Blank lines, bad lines and Windows (CRLF) line endings are fine. Up to 64 entries.
+- If a line repeats a built-in port, the name from `ports.txt` is used.
+- No `ports.txt`? That's fine, the built-in ports still work.
 
 ### Saves
 
